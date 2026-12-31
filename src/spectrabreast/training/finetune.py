@@ -304,6 +304,9 @@ def _train_single_fold(
     history: list[dict[str, float]] = []
     ep_counter = 0
     lp_epochs_used = 0
+    best_f1 = -1.0
+    best_loss = float("inf")
+    best_state = copy.deepcopy(model.state_dict())
 
     # --- STAGE 1: Linear Probing (only for pre-trained encoders) ---
     if is_pretrained and int(t_cfg.get("lp_epochs", 30)) > 0:
@@ -345,6 +348,13 @@ def _train_single_fold(
                 "train_f1": float(f1_score(tr_l, tr_p, average="macro", zero_division=0)),
                 "val_f1": va_m["macro_f1"],
             })
+            if va_m["macro_f1"] > best_f1 or (va_m["macro_f1"] == best_f1 and va_m["loss"] < best_loss):
+                best_f1 = va_m["macro_f1"]
+                best_loss = min(best_loss, va_m["loss"])
+                best_state = copy.deepcopy(model.state_dict())
+
+        # Start Stage 2 fine-tuning strictly from the best Stage 1 Linear Probe head
+        model.load_state_dict(best_state)
 
     # --- STAGE 2: Fine-Tuning (or Full Scratch Training) ---
     if is_pretrained:
@@ -365,9 +375,6 @@ def _train_single_fold(
     opt_ft = AdamW(trainable_params, lr=ft_lr, weight_decay=weight_decay)
     sch_ft = ReduceLROnPlateau(opt_ft, mode="min", factor=0.5, patience=6)
 
-    best_f1 = -1.0
-    best_loss = float("inf")
-    best_state = copy.deepcopy(model.state_dict())
     no_improve = 0
 
     for _ in range(ft_epochs):
@@ -402,12 +409,19 @@ def _train_single_fold(
             "val_f1": va_m["macro_f1"],
         })
 
-        if va_m["macro_f1"] > best_f1 or (va_m["macro_f1"] == best_f1 and va_m["loss"] < best_loss):
+        improved = False
+        if va_m["macro_f1"] > best_f1 + 1e-5 or (
+            abs(va_m["macro_f1"] - best_f1) <= 1e-5 and va_m["loss"] < best_loss - 1e-5
+        ):
             best_f1 = va_m["macro_f1"]
             best_state = copy.deepcopy(model.state_dict())
+            improved = True
 
         if va_m["loss"] < best_loss - 1e-5:
             best_loss = va_m["loss"]
+            improved = True
+
+        if improved:
             no_improve = 0
         else:
             no_improve += 1
@@ -593,11 +607,13 @@ def run_downstream_finetuning(
         summary_json[mode] = {}
         line = f"  {mode:16s} |"
         for metric in ["accuracy", "balanced_accuracy", "macro_f1", "roc_auc"]:
-            mu, sd = float(sub[metric].mean()), float(sub[metric].std())
+            mu = float(sub[metric].mean())
+            sd = float(sub[metric].std()) if len(sub) > 1 else 0.0
             summary_json[mode][metric] = {"mean": mu, "std": sd}
             line += f" {metric}={mu*100:.2f}% ± {sd*100:.2f}% |"
         if "subject_macro_f1" in sub.columns and sub["subject_macro_f1"].notna().any():
-            smu, ssd = float(sub["subject_macro_f1"].mean()), float(sub["subject_macro_f1"].std())
+            smu = float(sub["subject_macro_f1"].mean())
+            ssd = float(sub["subject_macro_f1"].std()) if sub["subject_macro_f1"].notna().sum() > 1 else 0.0
             summary_json[mode]["subject_macro_f1"] = {"mean": smu, "std": ssd}
             line += f" Subj-F1={smu*100:.2f}% ± {ssd*100:.2f}% |"
         summary_lines.append(line)
@@ -662,9 +678,12 @@ def run_downstream_finetuning(
         out_dir=out_dir,
         model_type=f"Downstream LP-FT ({model_type.upper()} on {benchmark})",
         cfg=cfg,
-        history_df=results_df.rename(columns={"fold": "epoch"}),
+        history_df=results_df,
         figure_paths=saved_figs,
         summary_text=summary_text,
+        metrics_filename="fold_results.csv",
+        metrics_section_title="## 2. 5-Fold Zero-Leakage Results (`fold_results.csv`)",
+        show_all_rows=True,
     )
     print(f"[FineTune] Saved executed notebook -> {nb_path}")
 

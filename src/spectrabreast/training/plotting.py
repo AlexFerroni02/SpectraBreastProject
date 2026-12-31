@@ -260,11 +260,14 @@ def save_experiment_notebook(
     history_df: pd.DataFrame,
     figure_paths: list[Path],
     summary_text: str,
+    metrics_filename: str = "history.csv",
+    metrics_section_title: str | None = None,
+    show_all_rows: bool = False,
 ) -> Path:
     """
     Automatically save a self-contained executed Jupyter notebook
-    (`out_dir / 'notebook_eseguito.ipynb'`) with exact config, training metrics
-    summary, and all rendered 300-DPI figures embedded inline.
+    (`out_dir / 'notebook_eseguito.ipynb'`) with exact config, training/evaluation
+    metrics summary, and all rendered 300-DPI figures embedded inline.
     """
     def _md(lines: list[str]) -> dict[str, Any]:
         return {
@@ -310,8 +313,26 @@ def save_experiment_notebook(
         }
 
     cfg_str = yaml.safe_dump(cfg, sort_keys=False)
-    sample_rows = pd.concat([history_df.head(6), history_df.tail(6)]).drop_duplicates()
+    if show_all_rows or len(history_df) <= 15:
+        sample_rows = history_df.copy()
+        metrics_code_lines = [
+            "import pandas as pd",
+            "from IPython.display import display",
+            f"df = pd.read_csv('{metrics_filename}')",
+            "display(df)",
+        ]
+    else:
+        sample_rows = pd.concat([history_df.head(6), history_df.tail(6)]).drop_duplicates()
+        dedup_col = "epoch" if "epoch" in history_df.columns else None
+        dedup_arg = f"'{dedup_col}'" if dedup_col else ""
+        metrics_code_lines = [
+            "import pandas as pd",
+            "from IPython.display import display",
+            f"df = pd.read_csv('{metrics_filename}')",
+            f"display(pd.concat([df.head(5), df.tail(5)]).drop_duplicates({dedup_arg}))",
+        ]
     data_label = cfg.get("data", {}).get("npz_path", cfg.get("data", {}).get("benchmark", "N/A"))
+    sec2_title = metrics_section_title or f"## 2. Metrics Summary (`{metrics_filename}`)"
 
     cells: list[dict[str, Any]] = [
         _md([
@@ -327,9 +348,9 @@ def save_experiment_notebook(
             exec_count=1,
             text_out=cfg_str,
         ),
-        _md(["## 2. Training Summary & Epoch Metrics (`history.csv`)"]),
+        _md([sec2_title]),
         _code(
-            ["import pandas as pd", "from IPython.display import display", "df = pd.read_csv('history.csv')", "display(pd.concat([df.head(5), df.tail(5)]).drop_duplicates('epoch'))"],
+            metrics_code_lines,
             exec_count=2,
             text_out=summary_text,
             html_out=sample_rows.to_html(index=False),

@@ -206,6 +206,9 @@ def train_barlow_twins_from_config(
 
     train_idx = np.concatenate(train_indices)
     val_idx = np.concatenate(val_indices)
+    # Deterministically mix all cohorts across validation batches so Barlow Twins
+    # batch-level cross-correlation & BatchNorm eval stats never see mono-cohort batches.
+    rng.shuffle(val_idx)
     train_ds = PretrainTensorDataset(spectra[train_idx], source_id[train_idx])
     val_ds = PretrainTensorDataset(spectra[val_idx], source_id[val_idx])
 

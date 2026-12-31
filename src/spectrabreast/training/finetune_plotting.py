@@ -245,7 +245,8 @@ def plot_scratch_vs_pretrained(
         if sub.empty:
             continue
         means = [float(sub[m].mean()) for m in metrics]
-        stds = [float(sub[m].std()) for m in metrics]
+        stds = [float(sub[m].std()) if len(sub) > 1 else 0.0 for m in metrics]
+        stds = [0.0 if np.isnan(s) else s for s in stds]
         offset = (idx - 0.5) * width if len(summary_df["mode"].unique()) > 1 else 0.0
         lbl = "Scratch Baseline (Random Init)" if mode == "scratch" else f"Pre-Trained {model_name} (LP-FT)"
         bars = ax.bar(x + offset, means, width=width, yerr=stds, capsize=4, color=col, alpha=0.9, label=lbl)
