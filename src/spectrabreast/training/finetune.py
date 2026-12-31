@@ -227,18 +227,35 @@ def _evaluate_loader(
     }
 
 
+def _sanitize_groups(groups: np.ndarray | None) -> np.ndarray | None:
+    """Replace missing/NaN group entries with unique per-row IDs so equality & SGKF never fail."""
+    if groups is None:
+        return None
+    arr = np.asarray(groups)
+    out = []
+    for i, v in enumerate(arr):
+        if v is None or (isinstance(v, (float, np.floating)) and np.isnan(v)) or str(v).strip().lower() in ("", "nan", "none"):
+            out.append(f"__row_{i}")
+        else:
+            out.append(str(v))
+    return np.asarray(out, dtype=object)
+
+
 def _aggregate_subject_metrics(
     y_true: np.ndarray,
     y_prob: np.ndarray,
     groups: np.ndarray | None,
 ) -> dict[str, float]:
     """Compute patient/mouse-level majority/mean-probability metrics when subject IDs are available."""
-    if groups is None or len(np.unique(groups)) == len(y_true):
+    clean_g = _sanitize_groups(groups)
+    if clean_g is None or len(np.unique(clean_g)) == len(y_true):
         return {}
-    uniq_g = np.unique(groups)
+    uniq_g = np.unique(clean_g)
     g_true, g_pred, g_prob = [], [], []
     for g in uniq_g:
-        m = groups == g
+        m = clean_g == g
+        if not np.any(m):
+            continue
         # Subject true label = majority label among that subject's spectra
         vals, cnts = np.unique(y_true[m], return_counts=True)
         g_true.append(vals[np.argmax(cnts)])
@@ -527,7 +544,7 @@ def run_downstream_finetuning(
                 X_tr, y_tr = X_tr_full, y_tr_full
                 X_va, y_va = fdict["X_val"], fdict["y_val"]
             else:
-                tr_groups = fdict.get("train_groups")
+                tr_groups = _sanitize_groups(fdict.get("train_groups"))
                 if tr_groups is not None and len(np.unique(tr_groups)) < len(y_tr_full):
                     sgkf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=seed + fold)
                     tr_i, va_i = next(sgkf.split(X_tr_full, y_tr_full, groups=tr_groups))
